@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AuditRequestSchema, BriefAuditResponseSchema } from "@/lib/schema";
 import { getMockAuditResponse } from "@/lib/mockAudit";
+import { runAuditPipeline } from "@/lib/llmClient";
 
 /**
  * API Route: POST /api/audit
@@ -45,12 +46,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(validatedMock);
     }
 
-    // TODO (Person 3 - Backend Lead): Plug in live LLM + quoteVerifier pipeline here
-    // For now, if USE_MOCK_API is false but no LLM logic exists, return a 501
-    return NextResponse.json(
-      { error: "Live LLM pipeline not implemented yet." },
-      { status: 501 }
-    );
+    // Live LLM pipeline (Person 3 - Backend Lead)
+    try {
+      const result = await runAuditPipeline(parsed.data.message);
+      return NextResponse.json(result, { status: 200 });
+    } catch (pipelineError) {
+      const message =
+        pipelineError instanceof Error ? pipelineError.message : "Unknown error";
+      if (message.includes("timed out")) {
+        return NextResponse.json(
+          { error: "Audit request timed out. Please try again." },
+          { status: 504 }
+        );
+      }
+      return NextResponse.json(
+        { error: "Audit failed to generate a valid response. Please try again." },
+        { status: 502 }
+      );
+    }
 
   } catch (error) {
     console.error("Audit API Error:", error);

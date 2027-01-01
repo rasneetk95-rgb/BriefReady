@@ -5,42 +5,73 @@ import { BriefAuditResponse } from "./schema";
  * Simulates Person 3's LLM logic.
  */
 export function getMockAuditResponse(rawMessage: string): BriefAuditResponse {
+  // Verifies specific quotes are in the message
+  const quoteVerified = (q: string) => rawMessage.toLowerCase().includes(q.toLowerCase());
+
   return {
     originalMessage: rawMessage,
     detectedLanguage: "Hinglish",
-    translatedSummary: "I need a modern website by Friday. Keep it simple - just add login, payments, and bookings.",
+    translatedSummary: "I need a simple website by Friday. Keep it clean - just add login, payments, and bookings. Budget is around ₹15,000 max. Copy and photos will be sent later.",
 
     confirmed: [
       {
         id: "c1",
         category: "Features",
         statement: "User login system required",
-        source_quote: "just add login",
-        quote_verified: true
+        source_quote: "login",
+        quote_verified: quoteVerified("login")
       },
       {
         id: "c2",
         category: "Deadline",
         statement: "Project must be finished by this Friday",
         source_quote: "by Friday",
-        quote_verified: true
+        quote_verified: quoteVerified("by Friday")
+      },
+      {
+        id: "c3",
+        category: "Features",
+        statement: "Payment gateway integration",
+        source_quote: "payments",
+        quote_verified: quoteVerified("payments")
+      },
+      {
+        id: "c4",
+        category: "Features",
+        statement: "Booking system required",
+        source_quote: "bookings",
+        quote_verified: quoteVerified("bookings")
+      },
+      {
+        id: "c5",
+        category: "Budget",
+        statement: "Tight budget of ₹15,000 max",
+        source_quote: "₹15,000 max",
+        quote_verified: quoteVerified("₹15,000 max")
+      },
+      {
+        id: "c6",
+        category: "Content Ownership",
+        statement: "Client will send copy and photos later",
+        source_quote: "Copy aur photos hum baad mein bhej denge",
+        quote_verified: quoteVerified("Copy aur photos hum baad mein bhej denge")
       }
     ],
 
     unclear: [
       {
         id: "u1",
-        phrase: "modern",
+        phrase: "simple",
         reason: "Subjective term. Could mean minimalist, high-animation, or specific tech stack.",
-        source_quote: "modern website",
-        quote_verified: true
+        source_quote: "simple",
+        quote_verified: quoteVerified("simple")
       },
       {
         id: "u2",
-        phrase: "simple",
+        phrase: "clean",
         reason: "Contradicts the requested features (payments/bookings are usually complex).",
-        source_quote: "simple rakhna",
-        quote_verified: true
+        source_quote: "clean",
+        quote_verified: quoteVerified("clean")
       }
     ],
 
@@ -49,16 +80,6 @@ export function getMockAuditResponse(rawMessage: string): BriefAuditResponse {
         id: "m1",
         field: "Page/Screen Count",
         whyItMatters: "Affects design effort and site structure."
-      },
-      {
-        id: "m2",
-        field: "Content Ownership",
-        whyItMatters: "Who provides the copy and images? Delays often happen here."
-      },
-      {
-        id: "m3",
-        field: "Budget Range",
-        whyItMatters: "Helps decide which payment gateway or booking engine is feasible."
       }
     ],
 
@@ -95,12 +116,12 @@ export function getMockAuditResponse(rawMessage: string): BriefAuditResponse {
     ],
 
     draftBrief: {
-      projectGoal: "Create a modern website with specific utility features.",
+      projectGoal: "Create a website for our studio with specific utility features.",
       pagesOrScreens: "To be confirmed",
       coreFeatures: "Login, Payments, Bookings",
-      contentOwnership: "To be confirmed",
+      contentOwnership: "Client will send copy and photos later",
       deadline: "This Friday",
-      budget: "To be confirmed",
+      budget: "₹15,000 max",
       definitionOfDone: "Website live with login and booking functionality."
     },
 
@@ -108,7 +129,8 @@ export function getMockAuditResponse(rawMessage: string): BriefAuditResponse {
       { id: "d1", item: "UI Design Mockups", status: "To be confirmed" },
       { id: "d2", item: "Authentication System", status: "Confirmed", source_quote: "login" },
       { id: "d3", item: "Payment Gateway Integration", status: "Confirmed", source_quote: "payments" },
-      { id: "d4", item: "Booking System", status: "Confirmed", source_quote: "bookings" }
+      { id: "d4", item: "Booking System", status: "Confirmed", source_quote: "bookings" },
+      { id: "d5", item: "Copy & Photos Supply", status: "Confirmed", source_quote: "Copy aur photos hum baad mein bhej denge" }
     ],
 
     questions: [
@@ -133,24 +155,6 @@ export function getMockAuditResponse(rawMessage: string): BriefAuditResponse {
       },
       {
         id: "q3",
-        priority: "High",
-        questionText: "Do you have the branding/logo ready?",
-        fillInTheBlankOptions: ["Yes, ready", "Need help with it", "Just use a placeholder"],
-        riskIfSkipped: "Design delays if assets aren't ready.",
-        selected: true,
-        group: "primary"
-      },
-      {
-        id: "q4",
-        priority: "Medium",
-        questionText: "What is the approximate user traffic expected?",
-        fillInTheBlankOptions: ["< 100/mo", "1k-10k/mo", "Viral/Scale ready"],
-        riskIfSkipped: "Wrong hosting/database choice.",
-        selected: true,
-        group: "primary"
-      },
-      {
-        id: "q5",
         priority: "High",
         questionText: "Is the 'Friday' deadline fixed for a launch or just a demo?",
         fillInTheBlankOptions: ["Hard Launch", "Internal Demo", "Flexible"],
@@ -178,28 +182,10 @@ export function getMockAuditResponse(rawMessage: string): BriefAuditResponse {
         selected: false,
         group: "quick_suggestion"
       },
-      {
-        id: "qs3",
-        priority: "Medium",
-        questionText: "Should users be able to login via Google?",
-        fillInTheBlankOptions: ["Yes", "Email only", "Both"],
-        riskIfSkipped: "User friction if only email is provided.",
-        selected: false,
-        group: "quick_suggestion"
-      },
 
       // Secondary Questionnaire
       {
         id: "sq1",
-        priority: "Low",
-        questionText: "Do you need a contact form?",
-        fillInTheBlankOptions: ["Yes", "No", "WhatsApp link instead"],
-        riskIfSkipped: "Missing a primary way for clients to reach out.",
-        selected: false,
-        group: "secondary_questionnaire"
-      },
-      {
-        id: "sq2",
         priority: "Low",
         questionText: "Which hosting provider do you prefer?",
         fillInTheBlankOptions: ["Vercel", "AWS", "DigitalOcean"],

@@ -34,30 +34,15 @@ import {
 import { AlertsBanner, splitComplexityItems } from "@/components/AlertsBanner";
 import { BucketSorter } from "@/components/BucketSorter";
 import { EditableBriefView } from "@/components/EditableBriefView";
-import { InputPanel, type InputPreset } from "@/components/InputPanel";
+import { InputPanel } from "@/components/InputPanel";
 import {
   type ReadinessBreakdown,
   ReadinessMeter,
 } from "@/components/ReadinessMeter";
 import { SmartQuestionBuilder } from "@/components/SmartQuestionBuilder";
+import { DEMO_PRESETS } from "@/data/demoPresets";
 import { useBriefWorkspace } from "@/hooks/useBriefWorkspace";
 import type { DraftBrief } from "@/lib/schema";
-
-// Temporary fallback until src/data/demoPresets.ts is added by Person 4.
-const FALLBACK_DEMO_PRESETS: InputPreset[] = [
-  {
-    label: "Hinglish Rush Build",
-    text: "Bhai ek modern website banani hai by Friday. Simple rakhna — just add login, payments, and bookings. Copy and photos hum baad mein bhej denge.",
-  },
-  {
-    label: "Vague Redesign",
-    text: "Hi, we need a clean, modern redesign of our company site asap. Make it pop and mobile friendly. Let me know cost and timeline.",
-  },
-  {
-    label: "Clear 4-Page Scope",
-    text: "We need a 4-page marketing website (Home, About, Services, Contact form). All copy and brand assets are ready. Budget is $2,500. Launch target: 3 weeks from kickoff. Done means deployed to Vercel with mobile QA signed off.",
-  },
-];
 
 type DeepDiveSector =
   | "hidden_complexity"
@@ -590,7 +575,7 @@ export default function HomePage() {
               onBackToResults={
                 auditData ? () => setIsEditingInput(false) : undefined
               }
-              presets={FALLBACK_DEMO_PRESETS}
+              presets={DEMO_PRESETS}
             />
           </div>
 
@@ -785,7 +770,7 @@ export default function HomePage() {
                 }}
                 onReset={handleReset}
                 onEditRequest={() => setIsEditingInput(true)}
-                presets={FALLBACK_DEMO_PRESETS}
+                presets={DEMO_PRESETS}
               />
             </div>
 

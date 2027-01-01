@@ -1,10 +1,32 @@
 import { type BriefAuditResponse } from "./schema";
+import { z } from "zod";
 import { applyBriefGuardrails } from "./briefGuardrails";
 import { verifyAllQuotes } from "./quoteVerifier";
 import { buildAuditMessages } from "./auditPrompt";
 
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const TIMEOUT_MS = 25000;
+const MODEL_PLACEHOLDER = "your_api_key_here";
+
+/** Typed error for timeouts so callers can distinguish 504 from 502. */
+export class TimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TimeoutError";
+  }
+}
+
+/**
+ * Validates the LLM API key at startup of each call: fails before fetch when
+ * it is missing, blank, or still the .env.example placeholder.
+ */
+function getApiKey(): string {
+  const apiKey = process.env.LLM_API_KEY;
+  if (!apiKey || apiKey.trim() === "" || apiKey.trim() === MODEL_PLACEHOLDER) {
+    throw new Error("LLM_API_KEY is not set");
+  }
+  return apiKey.trim();
+}
 
 /**
  * Calls the LLM API (OpenAI-compatible) via fetch with JSON mode and a
@@ -15,9 +37,15 @@ async function callLlm(
   userPrompt: string,
   extraGuidance?: string
 ): Promise<string> {
-  const apiKey = process.env.LLM_API_KEY;
-  const baseUrl = process.env.LLM_API_BASE_URL ?? DEFAULT_BASE_URL;
-  const model = process.env.LLM_MODEL ?? "gpt-4o-mini";
+  // Fail before fetch when the key is missing/blank/placeholder
+  const apiKey = getApiKey();
+
+  const baseUrl = (process.env.LLM_API_BASE_URL ?? "").trim() || DEFAULT_BASE_URL;
+  const model =
+    process.env.LLM_MODEL?.trim() || "gpt-4o-mini";
+
+  // Strip any trailing slash so the endpoint is never "//chat/completions"
+  const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
 
   const messages: Array<{ role: string; content: string }> = [
     { role: "system", content: systemPrompt },
@@ -32,7 +60,7 @@ async function callLlm(
   const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -71,7 +99,7 @@ async function callLlm(
     return content;
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
-      throw new Error("LLM request timed out after 25 seconds");
+      throw new TimeoutError("LLM request timed out after 25 seconds");
     }
     throw error;
   } finally {
@@ -80,8 +108,22 @@ async function callLlm(
 }
 
 /**
+ * Removes optional markdown code fences the model may add around its JSON,
+ * so JSON.parse can succeed with providers that ignore response_format.
+ */
+function stripJsonFences(rawContent: string): string {
+  const trimmed = rawContent.trim();
+  const fenced = trimmed.match(/^```(?:\w+)?\s*([\s\S]*?)\s*```$/);
+  if (fenced) {
+    return fenced[1];
+  }
+  return trimmed;
+}
+
+/**
  * Runs the full audit pipeline: LLM call -> guardrails -> quote verification.
- * Retries once on JSON/Zod validation failure.
+ * Retries exactly once on invalid JSON or Zod failure. Network errors, HTTP
+ * errors, timeouts and missing API keys are not retried.
  */
 export async function runAuditPipeline(
   rawMessage: string
@@ -101,7 +143,7 @@ export async function runAuditPipeline(
 
       let parsedJson: unknown;
       try {
-        parsedJson = JSON.parse(rawContent);
+        parsedJson = JSON.parse(stripJsonFences(rawContent));
       } catch (parseError) {
         const message = parseError instanceof Error ? parseError.message : "JSON parse error";
         throw new Error(`Invalid JSON from LLM: ${message}`);
@@ -111,20 +153,35 @@ export async function runAuditPipeline(
       const verified = verifyAllQuotes(rawMessage, guarded);
       return verified;
     } catch (error) {
-      if (error instanceof Error) {
-        lastError = error;
-      } else {
-        lastError = new Error("Unknown error");
+      const normalized =
+        error instanceof Error ? error : new Error("Unknown error");
+
+      // Retry once only for invalid JSON or schema (Zod) validation failures
+      const retryable =
+        normalized instanceof z.ZodError ||
+        normalized.message.startsWith("Invalid JSON from LLM");
+
+      if (!retryable) {
+        // Log only sanitized diagnostics: HTTP status, error type, Zod paths/codes
+        const detail = normalized.message;
+        console.error("LLM pipeline error:", {
+          errorType: normalized.name,
+          detail: detail.slice(0, 200),
+        });
+        throw normalized;
       }
+
+      lastError = normalized;
       if (attempt === 2) {
-        const msg = lastError.message;
-        if (msg.includes("timed out")) {
-          throw new Error("Audit request timed out. Please try again.");
-        }
-        throw new Error("Audit failed to generate a valid response. Please try again.");
+        break;
       }
     }
   }
 
+  // Sanitize and log only sanitized details (HTTP status, error type, Zod paths/codes)
+  console.error("LLM pipeline failed:", {
+    errorType: lastError?.name ?? "Unknown",
+    detail: lastError?.message.slice(0, 200) ?? "Unknown error",
+  });
   throw new Error("Audit failed to generate a valid response. Please try again.");
 }

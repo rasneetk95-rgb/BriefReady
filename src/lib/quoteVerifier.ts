@@ -2,14 +2,16 @@ import { BriefAuditResponse } from "./schema";
 
 /**
  * Normalizes text for quote matching:
- * lowercases, strips surrounding quotes, collapses whitespace/newlines.
+ * lowercases, trims, strips surrounding straight and curly quotes,
+ * collapses whitespace/newlines to a single space.
  */
 export function normalizeForMatch(text: string): string {
   return text
     .toLowerCase()
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
 }
 
 /**
@@ -17,7 +19,7 @@ export function normalizeForMatch(text: string): string {
  * Returns false if quote is shorter than 2 characters.
  */
 export function isQuoteInOriginal(rawMessage: string, quote: string): boolean {
-  if (quote.length < 2) {
+  if (typeof quote !== "string" || typeof rawMessage !== "string") {
     return false;
   }
   const normalizedMessage = normalizeForMatch(rawMessage);
@@ -30,11 +32,10 @@ export function isQuoteInOriginal(rawMessage: string, quote: string): boolean {
 
 /**
  * Deterministically computes quote_verified for every confirmed and unclear
- * item, and verifies source_quote on deliverablesChecklist items when present.
+ * item, verifies source_quote on deliverablesChecklist items (deleting the
+ * quote when it cannot be found in the original message), and drops conflicts
+ * whose quoteA or quoteB is not present in the original message.
  * Never trusts LLM self-reporting.
- *
- * For deliverablesChecklist, an unverified source_quote is removed (set to
- * null) because that type has no quote_verified field in the schema.
  */
 export function verifyAllQuotes(
   rawMessage: string,
@@ -50,15 +51,29 @@ export function verifyAllQuotes(
     quote_verified: isQuoteInOriginal(rawMessage, item.source_quote),
   }));
 
-  // Keep checklist source_quotes as-is; the schema has no quote_verified field.
-  // Deterministic verification of checklist quotes is done via isQuoteInOriginal
-  // but cannot be stored on the checklist item (no field). No mutation here.
-  const verifiedChecklist = audit.deliverablesChecklist;
+  const verifiedChecklist = audit.deliverablesChecklist.map((item) => {
+    if (item.source_quote === undefined) {
+      return item;
+    }
+    if (isQuoteInOriginal(rawMessage, item.source_quote)) {
+      return item;
+    }
+    const rest = { ...item };
+    delete rest.source_quote;
+    return rest;
+  });
+
+  const verifiedConflicts = audit.conflicts.filter(
+    (c) =>
+      isQuoteInOriginal(rawMessage, c.quoteA) &&
+      isQuoteInOriginal(rawMessage, c.quoteB)
+  );
 
   return {
     ...audit,
     confirmed: verifiedConfirmed,
     unclear: verifiedUnclear,
     deliverablesChecklist: verifiedChecklist,
+    conflicts: verifiedConflicts,
   };
 }

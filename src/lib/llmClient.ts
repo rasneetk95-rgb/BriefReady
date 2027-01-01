@@ -16,6 +16,16 @@ export class TimeoutError extends Error {
   }
 }
 
+/** Typed error for HTTP 429 so callers can surface "try again in X seconds". */
+export class RateLimitError extends Error {
+  retryAfterSeconds: number;
+  constructor(seconds: number) {
+    super(`AI is busy, try again in ${seconds} seconds`);
+    this.name = "RateLimitError";
+    this.retryAfterSeconds = seconds;
+  }
+}
+
 /**
  * Validates the LLM API key at startup of each call: fails before fetch when
  * it is missing, blank, or still the .env.example placeholder.
@@ -76,6 +86,61 @@ async function callLlm(
     });
 
     if (!response.ok) {
+      if (response.status === 429) {
+        // Parse Retry-After (seconds or HTTP-date). Retry once only if wait is short.
+        let wait = 0;
+        const ra = response.headers.get("retry-after");
+        if (ra) {
+          const asNum = Number(ra);
+          if (!Number.isNaN(asNum)) {
+            wait = Math.max(0, Math.ceil(asNum));
+          } else {
+            const date = Date.parse(ra);
+            if (!Number.isNaN(date)) {
+              wait = Math.max(0, Math.ceil((date - Date.now()) / 1000));
+            }
+          }
+        }
+        if (wait > 0 && wait <= 10) {
+          // single short retry, no loop
+          await new Promise((r) => setTimeout(r, wait * 1000));
+          // re-invoke by throwing a sentinel that the outer caller retries? Instead, recurse once.
+          // We'll just retry the fetch once here.
+          const retryResp = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model,
+              messages,
+              temperature: 0.1,
+              response_format: { type: "json_object" },
+            }),
+            signal: controller.signal,
+          });
+          if (retryResp.ok) {
+            const data2: unknown = await retryResp.json();
+            // store for outer handling by returning a marker? Simpler: parse here and return content
+            if (
+              data2 &&
+              typeof data2 === "object" &&
+              "choices" in data2 &&
+              Array.isArray((data2 as { choices: unknown }).choices) &&
+              (data2 as { choices: unknown[] }).choices.length > 0
+            ) {
+              const c = (data2 as { choices: Array<{ message?: { content?: string } }> }).choices[0]?.message?.content;
+              if (typeof c === "string") {
+                clearTimeout(timeoutId);
+                return c;
+              }
+            }
+          }
+          // if retry failed, fall through to throw
+        }
+        throw new RateLimitError(wait > 0 ? wait : 10);
+      }
       throw new Error(`LLM request failed with status ${response.status}`);
     }
 

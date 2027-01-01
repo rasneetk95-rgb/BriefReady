@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AuditRequestSchema, BriefAuditResponseSchema } from "@/lib/schema";
 import { getMockAuditResponse } from "@/lib/mockAudit";
-import { runAuditPipeline } from "@/lib/llmClient";
+import { runAuditPipeline, TimeoutError } from "@/lib/llmClient";
+
+/** Allow long-running LLM audits on serverless (Next.js max is 60s). */
+export const maxDuration = 60;
 
 /**
  * API Route: POST /api/audit
@@ -48,12 +51,10 @@ export async function POST(req: NextRequest) {
 
     // Live LLM pipeline (Person 3 - Backend Lead)
     try {
-      const result = await runAuditPipeline(parsed.data.message);
+      const result = await runAuditPipeline(message);
       return NextResponse.json(result, { status: 200 });
     } catch (pipelineError) {
-      const message =
-        pipelineError instanceof Error ? pipelineError.message : "Unknown error";
-      if (message.includes("timed out")) {
+      if (pipelineError instanceof TimeoutError) {
         return NextResponse.json(
           { error: "Audit request timed out. Please try again." },
           { status: 504 }

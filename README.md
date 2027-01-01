@@ -2,7 +2,7 @@
 
 **Turn vague client messages into quote-verified project briefs — before you quote a single rupee or dollar.**
 
-Built by **Team FourmulaX** for hackathon judging using Next.js (App Router), React, TypeScript, Tailwind CSS, and Zod. BriefReady is completely **stateless and privacy-first**: no database, no login walls, and nothing saved on our servers.
+Built by **Team FourmulaX** for hackathon judging using Next.js (App Router), React, TypeScript, Tailwind CSS, and Zod. BriefReady is **privacy-first with optional Google Sign-In**: guests use the app completely statelessly with nothing saved, while signed-in users get private saved audit history backed by Supabase Postgres (with Row Level Security) where personal details are always masked before storage.
 
 ---
 
@@ -37,7 +37,7 @@ BriefReady audits raw client messages inside a **Two-State Experience** without 
 ## Two-State UI Experience
 
 ### 1. Pre-Audit Homepage
-- Top header featuring **`Stateless & Private — Nothing Saved`** and **`Reset Workspace`**.
+- Top header featuring dynamic status copy (**`Guest — nothing saved`** or **`Saved to your history (personal details masked)`**), **`Reset Workspace`**, and optional Google Sign-In / History controls when Supabase is configured.
 - Hero headline + centered composer card with:
   - **`LOAD A SAMPLE BRIEF:`** pills (`Vague Brief`, `Hinglish Trap`, `PII Email`, `Clear Control`)
   - **`Hide Personal Details (PII)`** toggle with live amber/green detected-count badge
@@ -123,8 +123,9 @@ BriefReady audits raw client messages inside a **Two-State Experience** without 
 - **Framework:** Next.js 15 (App Router)
 - **UI & Styling:** React 19, Tailwind CSS 3, `lucide-react`
 - **Language & Validation:** TypeScript (strict mode), Zod
-- **Architecture:** Stateless REST route (`POST /api/audit`) + client-side React workspace hook (`useBriefWorkspace.ts`)
-- **Privacy Tools:** Client-side regex PII redaction (`src/lib/piiRedactor.ts`), optional browser Web Speech API voice input
+- **Architecture:** REST routes (`POST /api/audit`, plus optional authenticated `/api/audits` and `/api/audits/[id]` for saved history) + client-side React workspace hooks (`useBriefWorkspace.ts`, `useAuditHistory.ts`)
+- **Optional Auth & Database:** Supabase Auth (Google OAuth) & Postgres with RLS via `@supabase/supabase-js` and `@supabase/ssr`
+- **Privacy Tools:** Pattern-based PII redaction (`src/lib/piiRedactor.ts`) + recursive storage masking with cross-field scrubbing (`src/lib/maskForStorage.ts`), optional browser Web Speech API voice input
 - **Deployment:** Vercel
 
 ---
@@ -149,9 +150,14 @@ USE_MOCK_API=true
 LLM_API_KEY=your_api_key_here
 LLM_API_BASE_URL=https://api.openai.com/v1
 LLM_MODEL=your_model_name_here
+
+# Optional: Supabase Auth (Google Sign-In) & Saved Audit History
+# Leave unset to run purely in Guest Mode with sign-in/history UI hidden.
+NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_or_anon_key
 ```
 
-> **Note:** Keep `.env.local` out of Git. `LLM_API_KEY` is only read server-side inside the Next.js API route. While `USE_MOCK_API=true`, the app runs deterministically using `src/lib/mockAudit.ts`.
+> **Note:** Keep `.env.local` out of Git. `LLM_API_KEY` is only read server-side inside the Next.js API route. Never put a Supabase service-role or secret key in the app. While `USE_MOCK_API=true`, the app runs deterministically using `src/lib/mockAudit.ts`. See [docs/SETUP_AUTH.md](docs/SETUP_AUTH.md) for Google OAuth + Supabase setup.
 
 ### 3. Run the development server
 
@@ -185,6 +191,7 @@ npm run build
 ## Documentation
 
 - [Demo Script (3-Minute Live Flow)](docs/DEMO_SCRIPT.md)
+- [Google Sign-In & Supabase Setup](docs/SETUP_AUTH.md)
 - [QA Test Cases Matrix](docs/TEST_CASES.md)
 - [User Testing Log (Round 2 & Round 3)](docs/USER_TESTING_LOG.md)
 - [Submission Integrity Disclosures](docs/DISCLOSURES.md)
@@ -193,8 +200,8 @@ npm run build
 
 ## Known Limitations
 
-- **Stateless by design:** Refreshing the browser clears the active audit workspace; briefs are copied out rather than persisted in a database.
-- **Regex-based PII redaction:** `src/lib/piiRedactor.ts` reliably catches standard emails, Indian/international phone numbers, `@handles`, and explicit name labels (`Name:`, `My name is`), but free-form names without context labels may not always be masked.
+- **Optional persistence:** Guests stay stateless (refreshing clears the workspace). When Supabase is configured and a user signs in with Google, completed audits and subsequent edits autosave to their private Postgres history with PII masked prior to storage.
+- **Pattern-based PII redaction:** `src/lib/piiRedactor.ts` and `src/lib/maskForStorage.ts` reliably mask standard emails, Indian/international phone numbers, `@handles`, and explicit name labels (`Name:`, `My name is`), and cross-scrub matched values across fields — however, PII masking is pattern-based and may miss bare names that appear without a label.
 - **Deterministic substring verification:** Quote verification checks exact/normalized matches; heavily paraphrased quotes may be conservatively marked `Paraphrased` / `Needs Check`.
 - **Browser speech input:** Optional microphone dictation depends on browser support for `SpeechRecognition` / `webkitSpeechRecognition`.
 - **Single-message audits:** Currently audits one pasted message at a time rather than multi-turn email/WhatsApp thread exports.

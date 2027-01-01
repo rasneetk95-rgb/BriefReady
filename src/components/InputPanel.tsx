@@ -65,7 +65,9 @@ export interface InputPanelProps {
   setRawInput: (value: string) => void;
   auditData: BriefAuditResponse | null;
   isLoading: boolean;
-  onRunAudit: (text: string) => void;
+  hidePII: boolean;
+  setHidePII: (next: boolean | ((prev: boolean) => boolean)) => void;
+  onRunAudit: (text?: string) => void;
   onReset: () => void;
   presets?: InputPreset[];
   variant?: InputPanelVariant;
@@ -73,6 +75,7 @@ export interface InputPanelProps {
   onBackToResults?: () => void;
   lastAuditPiiCount?: number;
   onAuditSubmit?: (maskedCount: number) => void;
+  isSignedIn?: boolean;
 }
 
 type HighlightKind = "conflict" | "unclear" | "confirmed";
@@ -195,6 +198,8 @@ export function InputPanel({
   setRawInput,
   auditData,
   isLoading,
+  hidePII,
+  setHidePII,
   onRunAudit,
   onReset,
   presets,
@@ -203,8 +208,8 @@ export function InputPanel({
   onBackToResults,
   lastAuditPiiCount = 0,
   onAuditSubmit,
+  isSignedIn = false,
 }: InputPanelProps) {
-  const [hidePII, setHidePII] = useState<boolean>(false);
   const [isLocalEditing, setIsLocalEditing] = useState<boolean>(false);
   const [speechSupported, setSpeechSupported] = useState<boolean>(false);
   const [isListening, setIsListening] = useState<boolean>(false);
@@ -408,9 +413,8 @@ export function InputPanel({
       recognitionRef.current.stop();
     }
     const scrubbedCount = hidePII ? piiAnalysis.maskedCount : 0;
-    const textToAudit = hidePII ? piiAnalysis.redactedText : rawInput;
     onAuditSubmit?.(scrubbedCount);
-    onRunAudit(textToAudit);
+    onRunAudit();
   };
 
   const handleFocusEvidence = (item: HighlightCandidate) => {
@@ -687,9 +691,13 @@ export function InputPanel({
                 {lastAuditPiiCount === 1 ? "detail" : "details"} scrubbed
                 locally
               </span>
+            ) : isSignedIn ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#0D7377]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#0D7377] ring-1 ring-[#0D7377]/20">
+                Saved to history &middot; PII masked
+              </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-500 ring-1 ring-slate-200/80">
-                Stateless &middot; Nothing saved
+                Guest &middot; Nothing saved
               </span>
             )}
           </div>

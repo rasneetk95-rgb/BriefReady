@@ -17,6 +17,7 @@ All core dependencies are declared in `package.json`:
 | `React` / `React DOM` | `^19.0.0` | Interactive UI rendering, Two-State workspace, and split-pane state |
 | `Tailwind CSS` | `^3.4.17` | Utility-first styling, responsive `375px`+ layout, and accessible focus rings |
 | `Zod` | `^3.24.1` | Runtime request/response contract validation (`src/lib/schema.ts`) |
+| `@supabase/supabase-js` / `@supabase/ssr` | installed via `package.json` | Optional Google OAuth sign-in and private RLS-protected audit history |
 | `lucide-react` | `^1.98.0` | Open-source UI icon library used across headers, alerts, dial hub, and controls |
 | `TypeScript` | `^5.7.2` | Strict static typing (`strict: true`, zero `any` types) |
 | `ESLint` / `eslint-config-next` | `^9.17.0` / `15.1.3` | Code linting and Next.js best-practice verification |
@@ -26,8 +27,8 @@ All core dependencies are declared in `package.json`:
 
 ## 2. Hosting & Infrastructure
 
-- **Hosting Platform:** **Vercel** (hosts the stateless Next.js App Router frontend and serverless `POST /api/audit` route).
-- **Database / Storage:** **None.** BriefReady displays **`Stateless & Private — Nothing Saved`** and stores zero client briefs, accounts, or audit histories on any database.
+- **Hosting Platform:** **Vercel** (hosts the Next.js App Router frontend and serverless API routes).
+- **Database / Auth (Optional):** **Supabase** (Google OAuth + Postgres with Row Level Security). When `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are unset, BriefReady runs purely in Guest Mode with nothing saved. When configured and signed in, saved audits are always masked for PII (`src/lib/maskForStorage.ts`) both in the browser before upload and again on the server before writing to Postgres. Note that PII masking is pattern-based and may miss bare names without a label.
 
 ---
 

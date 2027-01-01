@@ -24,6 +24,7 @@ import {
   Languages,
   Loader2,
   MessageSquareQuote,
+  PanelLeft,
   RotateCcw,
   ShieldCheck,
   Square,
@@ -32,17 +33,22 @@ import {
   Zap,
 } from "lucide-react";
 import { AlertsBanner, splitComplexityItems } from "@/components/AlertsBanner";
+import { AuthHeaderControls } from "@/components/AuthHeaderControls";
 import { BucketSorter } from "@/components/BucketSorter";
+import { ConfirmSignInModal } from "@/components/ConfirmSignInModal";
 import { EditableBriefView } from "@/components/EditableBriefView";
 import { InputPanel } from "@/components/InputPanel";
+import { LeftSidebar } from "@/components/LeftSidebar";
 import {
   type ReadinessBreakdown,
   ReadinessMeter,
 } from "@/components/ReadinessMeter";
 import { SmartQuestionBuilder } from "@/components/SmartQuestionBuilder";
 import { DEMO_PRESETS } from "@/data/demoPresets";
+import { useAuditHistory } from "@/hooks/useAuditHistory";
 import { useBriefWorkspace } from "@/hooks/useBriefWorkspace";
-import type { DraftBrief } from "@/lib/schema";
+import { redactPII, type PiiMatchedValue } from "@/lib/piiRedactor";
+import type { BriefAuditResponse, DraftBrief } from "@/lib/schema";
 
 type DeepDiveSector =
   | "hidden_complexity"
@@ -95,6 +101,13 @@ const HERO_BACKDROP_STYLE: CSSProperties = {
   backgroundSize: "100% 100%, 24px 24px",
 };
 
+function getDefaultSummary(audit: BriefAuditResponse): string {
+  if (audit.translatedSummary?.trim()) {
+    return audit.translatedSummary.trim();
+  }
+  return audit.draftBrief.projectGoal.trim();
+}
+
 export default function HomePage() {
   const {
     rawInput,
@@ -104,6 +117,7 @@ export default function HomePage() {
     error,
     readiness,
     runAudit,
+    loadAudit,
     updateDraftBriefField,
     updateChecklistItem,
     toggleChecklistStatus,
@@ -111,6 +125,32 @@ export default function HomePage() {
     resetWorkspace,
   } = useBriefWorkspace();
 
+  const {
+    isAuthConfigured,
+    authReady,
+    user,
+    isSigningOut,
+    historyItems,
+    historyLoading,
+    historyLoadingMore,
+    historyError,
+    hasMore,
+    openingItemId,
+    activeRecordId,
+    saveStatus,
+    fetchHistory,
+    createSavedAudit,
+    scheduleAutosave,
+    retryLastSave,
+    detachActiveRecord,
+    loadHistoryItem,
+    deleteHistoryItem,
+    signInWithGoogle,
+    signOut,
+  } = useAuditHistory();
+
+  // Lifted PII toggle so switching Hero <-> Audited views never resets the choice.
+  const [hidePII, setHidePII] = useState<boolean>(false);
   const [isEditingInput, setIsEditingInput] = useState<boolean>(false);
   const [lastAuditPiiCount, setLastAuditPiiCount] = useState<number>(0);
   const [activeSector, setActiveSector] =
@@ -120,7 +160,12 @@ export default function HomePage() {
     useState<number>(DEFAULT_LEFT_WIDTH);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // Editable Brief Summary Card state
+  // Left sidebar & sign-in confirmation modal state
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
+  const [isConfirmSignInOpen, setIsConfirmSignInOpen] = useState<boolean>(false);
+
+  // Editable Brief Summary Card state (seeded ONLY when auditSessionToken changes)
+  const [auditSessionToken, setAuditSessionToken] = useState<number>(0);
   const [summaryDraft, setSummaryDraft] = useState<string>("");
   const [isEditingSummary, setIsEditingSummary] = useState<boolean>(false);
   const [summaryCopied, setSummaryCopied] = useState<boolean>(false);
@@ -131,6 +176,9 @@ export default function HomePage() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const summaryCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevLoadingRef = useRef<boolean>(isLoading);
+  const pendingSummarySeedRef = useRef<string | null>(null);
+  const seededTokenRef = useRef<number>(0);
+  const sessionRedactionMatchesRef = useRef<PiiMatchedValue[]>([]);
   const sectorButtonRefs = useRef<
     Partial<Record<DeepDiveSector, HTMLButtonElement | null>>
   >({});
@@ -153,18 +201,25 @@ export default function HomePage() {
 
   const originalSummary = useMemo(() => {
     if (!auditData) return "";
-    if (auditData.translatedSummary?.trim()) {
-      return auditData.translatedSummary.trim();
-    }
-    return auditData.draftBrief.projectGoal.trim();
+    return getDefaultSummary(auditData);
   }, [auditData]);
 
-  // Seed editable summary whenever a fresh audit lands.
+  // Seed editable summary ONLY when a brand-new audit arrives or a saved history item is loaded.
   useEffect(() => {
-    setSummaryDraft(originalSummary);
+    if (auditSessionToken === 0) {
+      seededTokenRef.current = 0;
+      return;
+    }
+
+    const seed = pendingSummarySeedRef.current ?? originalSummary;
+    pendingSummarySeedRef.current = null;
+    seededTokenRef.current = auditSessionToken;
+    setSummaryDraft(seed);
     setIsEditingSummary(false);
     setSummaryCopied(false);
-  }, [auditData, originalSummary]);
+    // Intentionally depend ONLY on auditSessionToken so brief/checklist/question edits never overwrite summaryDraft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auditSessionToken]);
 
   // Automatically return to State B when an audit completes.
   useEffect(() => {
@@ -176,6 +231,38 @@ export default function HomePage() {
     }
     prevLoadingRef.current = isLoading;
   }, [isLoading, auditData]);
+
+  // Debounced autosave when signed in and editing an active audit session.
+  useEffect(() => {
+    if (!user || !auditData || auditSessionToken === 0) {
+      return;
+    }
+    if (seededTokenRef.current !== auditSessionToken) {
+      return;
+    }
+
+    const liveMatches = redactPII(rawInput).matchedValues;
+    const combinedMatches = [
+      ...sessionRedactionMatchesRef.current,
+      ...liveMatches,
+    ];
+
+    scheduleAutosave(
+      {
+        message: rawInput,
+        summary: summaryDraft,
+        audit: auditData,
+      },
+      combinedMatches
+    );
+  }, [
+    user,
+    auditData,
+    summaryDraft,
+    rawInput,
+    auditSessionToken,
+    scheduleAutosave,
+  ]);
 
   const isSummaryEdited = summaryDraft.trim() !== originalSummary.trim();
 
@@ -302,15 +389,177 @@ export default function HomePage() {
     }, 2000);
   };
 
+  // Single audit submission helper used by Submit AND both Retry Audit buttons.
+  const handleSubmitAudit = useCallback(async () => {
+    const analysis = redactPII(rawInput);
+    const scrubbedCount = hidePII ? analysis.maskedCount : 0;
+    const textToAudit = hidePII ? analysis.redactedText : rawInput;
+
+    setLastAuditPiiCount(scrubbedCount);
+    sessionRedactionMatchesRef.current = analysis.matchedValues;
+
+    const result = await runAudit(textToAudit);
+    if (!result) {
+      return;
+    }
+
+    const initialSummary = getDefaultSummary(result);
+    pendingSummarySeedRef.current = initialSummary;
+    setIsEditingInput(false);
+    setActiveSector("hidden_complexity");
+    setAuditSessionToken((prev) => prev + 1);
+
+    if (user) {
+      await createSavedAudit(
+        {
+          message: rawInput,
+          summary: initialSummary,
+          audit: result,
+        },
+        analysis.matchedValues
+      );
+    }
+  }, [createSavedAudit, hidePII, rawInput, runAudit, user]);
+
   const handleReset = useCallback(() => {
+    void detachActiveRecord();
     resetWorkspace();
     setIsEditingInput(false);
     setLastAuditPiiCount(0);
     setActiveSector("hidden_complexity");
     setLeftWidthPercent(DEFAULT_LEFT_WIDTH);
+    pendingSummarySeedRef.current = null;
+    seededTokenRef.current = 0;
+    sessionRedactionMatchesRef.current = [];
+    setAuditSessionToken(0);
     setSummaryDraft("");
     setIsEditingSummary(false);
-  }, [resetWorkspace]);
+    setSummaryCopied(false);
+  }, [detachActiveRecord, resetWorkspace]);
+
+  const handleOpenSidebar = useCallback(() => {
+    setIsSidebarOpen(true);
+    if (user) {
+      void fetchHistory({ reset: true });
+    }
+  }, [fetchHistory, user]);
+
+  const handleToggleSidebar = useCallback(() => {
+    setIsSidebarOpen((prev) => {
+      const next = !prev;
+      if (next && user) {
+        void fetchHistory({ reset: true });
+      }
+      return next;
+    });
+  }, [fetchHistory, user]);
+
+  const handleCloseSidebar = useCallback(() => {
+    setIsSidebarOpen(false);
+  }, []);
+
+  const handleNewAudit = useCallback(() => {
+    handleReset();
+    setIsSidebarOpen(false);
+  }, [handleReset]);
+
+  const handleSelectSamplePreset = useCallback(
+    (presetText: string) => {
+      void detachActiveRecord();
+      resetWorkspace();
+      setRawInput(presetText);
+      setIsEditingInput(false);
+      setLastAuditPiiCount(0);
+      setActiveSector("hidden_complexity");
+      setLeftWidthPercent(DEFAULT_LEFT_WIDTH);
+      pendingSummarySeedRef.current = null;
+      seededTokenRef.current = 0;
+      sessionRedactionMatchesRef.current = [];
+      setAuditSessionToken(0);
+      setSummaryDraft("");
+      setIsEditingSummary(false);
+      setSummaryCopied(false);
+      setIsSidebarOpen(false);
+    },
+    [detachActiveRecord, resetWorkspace, setRawInput]
+  );
+
+  const handleSelectHistoryItem = useCallback(
+    async (id: string) => {
+      const detail = await loadHistoryItem(id);
+      if (!detail) {
+        return;
+      }
+
+      const seedSummary =
+        detail.summary.trim().length > 0
+          ? detail.summary
+          : getDefaultSummary(detail.audit);
+
+      pendingSummarySeedRef.current = seedSummary;
+      sessionRedactionMatchesRef.current = [];
+      setLastAuditPiiCount(0);
+      setIsEditingInput(false);
+      setActiveSector("hidden_complexity");
+      loadAudit({ message: detail.message, audit: detail.audit });
+      setAuditSessionToken((prev) => prev + 1);
+      setIsSidebarOpen(false);
+    },
+    [loadAudit, loadHistoryItem]
+  );
+
+  const handleDeleteHistoryItem = useCallback(
+    async (id: string): Promise<boolean> => {
+      const deletedActive = activeRecordId === id;
+      const ok = await deleteHistoryItem(id);
+      if (ok && deletedActive) {
+        resetWorkspace();
+        pendingSummarySeedRef.current = null;
+        seededTokenRef.current = 0;
+        sessionRedactionMatchesRef.current = [];
+        setAuditSessionToken(0);
+        setSummaryDraft("");
+        setIsEditingSummary(false);
+        setSummaryCopied(false);
+        setLastAuditPiiCount(0);
+        setIsEditingInput(false);
+      }
+      if (ok) {
+        showToast("Saved audit deleted.");
+      }
+      return ok;
+    },
+    [activeRecordId, deleteHistoryItem, resetWorkspace, showToast]
+  );
+
+  const handleSignInClick = useCallback(() => {
+    if (auditData) {
+      setIsConfirmSignInOpen(true);
+      return;
+    }
+    void signInWithGoogle();
+  }, [auditData, signInWithGoogle]);
+
+  const handleConfirmSignIn = useCallback(() => {
+    setIsConfirmSignInOpen(false);
+    void signInWithGoogle();
+  }, [signInWithGoogle]);
+
+  const handleSignOutClick = useCallback(async () => {
+    setIsSidebarOpen(false);
+    await signOut();
+    resetWorkspace();
+    setIsEditingInput(false);
+    setLastAuditPiiCount(0);
+    setActiveSector("hidden_complexity");
+    pendingSummarySeedRef.current = null;
+    seededTokenRef.current = 0;
+    sessionRedactionMatchesRef.current = [];
+    setAuditSessionToken(0);
+    setSummaryDraft("");
+    setIsEditingSummary(false);
+    setSummaryCopied(false);
+  }, [resetWorkspace, signOut]);
 
   const readinessBreakdown = useMemo<ReadinessBreakdown | undefined>(() => {
     if (!auditData) return undefined;
@@ -475,12 +724,35 @@ export default function HomePage() {
 
   return (
     <div
-      className="min-h-screen overflow-x-clip bg-[#F8FAFC] text-slate-900"
+      className={`min-h-screen overflow-x-clip bg-[#F8FAFC] text-slate-900 ${
+        isAuthConfigured ? "md:pl-16" : ""
+      }`}
       style={showStateA ? HERO_BACKDROP_STYLE : undefined}
     >
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#14213D] text-white shadow-sm">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#14213D] text-white shadow-sm">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5 sm:gap-3">
+            {isAuthConfigured && (
+              <button
+                type="button"
+                aria-label="Toggle navigation sidebar"
+                aria-expanded={isSidebarOpen}
+                onClick={handleToggleSidebar}
+                className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-100 ring-1 ring-white/15 transition-colors hover:bg-white/20 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 md:hidden"
+              >
+                <PanelLeft className="h-[18px] w-[18px]" />
+                {user && saveStatus === "error" && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5"
+                  >
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-80" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-[#14213D]" />
+                  </span>
+                )}
+              </button>
+            )}
+
             <div className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0D7377] text-white shadow-sm ring-1 ring-white/15">
               <ShieldCheck className="h-5 w-5" />
             </div>
@@ -494,16 +766,18 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 ring-1 ring-emerald-400/25">
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-              </span>
-              <span className="whitespace-nowrap">
-                Stateless &amp; Private — Nothing Saved
-              </span>
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {!user && (
+              <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 ring-1 ring-emerald-400/25">
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                </span>
+                <span className="whitespace-nowrap">
+                  Guest — nothing saved
+                </span>
+              </div>
+            )}
 
             {showResetButton && (
               <button
@@ -515,6 +789,13 @@ export default function HomePage() {
                 Reset Workspace
               </button>
             )}
+
+            <AuthHeaderControls
+              isAuthConfigured={isAuthConfigured}
+              authReady={authReady}
+              user={user}
+              onSignInClick={handleSignInClick}
+            />
           </div>
         </div>
       </header>
@@ -550,7 +831,7 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => {
-                  void runAudit();
+                  void handleSubmitAudit();
                 }}
                 className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 ring-1 ring-rose-200 transition-colors hover:bg-rose-100"
               >
@@ -566,16 +847,19 @@ export default function HomePage() {
               setRawInput={setRawInput}
               auditData={auditData}
               isLoading={isLoading}
+              hidePII={hidePII}
+              setHidePII={setHidePII}
               lastAuditPiiCount={lastAuditPiiCount}
               onAuditSubmit={setLastAuditPiiCount}
-              onRunAudit={(text) => {
-                void runAudit(text);
+              onRunAudit={() => {
+                void handleSubmitAudit();
               }}
               onReset={handleReset}
               onBackToResults={
                 auditData ? () => setIsEditingInput(false) : undefined
               }
               presets={DEMO_PRESETS}
+              isSignedIn={Boolean(user)}
             />
           </div>
 
@@ -763,14 +1047,17 @@ export default function HomePage() {
                 setRawInput={setRawInput}
                 auditData={auditData}
                 isLoading={isLoading}
+                hidePII={hidePII}
+                setHidePII={setHidePII}
                 lastAuditPiiCount={lastAuditPiiCount}
                 onAuditSubmit={setLastAuditPiiCount}
-                onRunAudit={(text) => {
-                  void runAudit(text);
+                onRunAudit={() => {
+                  void handleSubmitAudit();
                 }}
                 onReset={handleReset}
                 onEditRequest={() => setIsEditingInput(true)}
                 presets={DEMO_PRESETS}
+                isSignedIn={Boolean(user)}
               />
             </div>
 
@@ -841,7 +1128,7 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={() => {
-                      void runAudit();
+                      void handleSubmitAudit();
                     }}
                     className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 ring-1 ring-rose-200 transition-colors hover:bg-rose-100"
                   >
@@ -1149,6 +1436,52 @@ export default function HomePage() {
           </div>
         </main>
       )}
+
+      {isAuthConfigured && (
+        <LeftSidebar
+          isOpen={isSidebarOpen}
+          onOpen={handleOpenSidebar}
+          onClose={handleCloseSidebar}
+          hidePII={hidePII}
+          onToggleHidePII={() => setHidePII((prev) => !prev)}
+          user={user}
+          saveStatus={saveStatus}
+          isSigningOut={isSigningOut}
+          presets={DEMO_PRESETS}
+          items={historyItems}
+          activeRecordId={activeRecordId}
+          isLoading={historyLoading}
+          isLoadingMore={historyLoadingMore}
+          error={historyError}
+          hasMore={hasMore}
+          isOpeningItemId={openingItemId}
+          onSignInClick={handleSignInClick}
+          onSignOutClick={() => {
+            void handleSignOutClick();
+          }}
+          onNewAudit={handleNewAudit}
+          onSelectPreset={handleSelectSamplePreset}
+          onSelectItem={(id) => {
+            void handleSelectHistoryItem(id);
+          }}
+          onDeleteItem={handleDeleteHistoryItem}
+          onLoadMore={() => {
+            void fetchHistory({ reset: false });
+          }}
+          onRetryHistory={() => {
+            void fetchHistory({ reset: true });
+          }}
+          onRetrySave={() => {
+            void retryLastSave();
+          }}
+        />
+      )}
+
+      <ConfirmSignInModal
+        isOpen={isConfirmSignInOpen}
+        onConfirm={handleConfirmSignIn}
+        onCancel={() => setIsConfirmSignInOpen(false)}
+      />
 
       {toastMessage && (
         <div
